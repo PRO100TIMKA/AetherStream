@@ -1,12 +1,11 @@
 #include "audio_wasapi.hpp"
 
 #include <windows.h>
-#include <mmreg.h>
-#include <ks.h>
-#include <ksmedia.h>
+#include <objbase.h>
+#include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
-#include <mmdeviceapi.h>
+#include <mmreg.h>
 #include <wrl/client.h>
 #include <opus.h>
 
@@ -23,10 +22,14 @@ constexpr int kFrameSamples = 480; // 10ms @ 48kHz
 constexpr int kMaxOpusPacket = 1200;
 
 bool IsFloatFormat(const WAVEFORMATEX* fmt) {
+    // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
+    static constexpr GUID kIeeeFloatSubtype = {
+        0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
+    };
     if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) return true;
     if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize >= 22) {
         const auto* ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt);
-        return IsEqualGUID(ext->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) != FALSE;
+        return IsEqualGUID(ext->SubFormat, kIeeeFloatSubtype) != FALSE;
     }
     return false;
 }
