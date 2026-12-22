@@ -1,0 +1,86 @@
+name: Build iOS Client (.ipa)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "ios-client/**"
+      - "protocol/**"
+      - ".github/workflows/ios-client.yml"
+  pull_request:
+    paths:
+      - "ios-client/**"
+      - "protocol/**"
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: iOS Release IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools (xcodegen, cmake)
+        run: |
+          brew install xcodegen cmake
+
+      - name: Build static libopus.a for iphoneos (arm64)
+        run: |
+          chmod +x ios-client/Scripts/build_opus_ios.sh
+          ./ios-client/Scripts/build_opus_ios.sh
+
+      - name: Generate Xcode project via XcodeGen
+        working-directory: ios-client
+        run: xcodegen generate --spec project.yml
+
+      - name: Archive and package .ipa
+        working-directory: ios-client
+        run: |
+          PROJECT_NAME="AetherStream"
+          SCHEME_NAME="AetherStream"
+          APP_NAME="AetherStream"
+
+          rm -rf Payload build DerivedData "${APP_NAME}.ipa" && \
+          cat << 'EOF' > /tmp/app_entitlements.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.network.client</key>
+            <true/>
+            <key>com.apple.developer.kernel.increased-memory-limit</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint /tmp/app_entitlements.plist && \
+          xcodebuild \
+            -project "${PROJECT_NAME}.xcodeproj" \
+            -scheme "${SCHEME_NAME}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "build/${APP_NAME}.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="/tmp/app_entitlements.plist" \
+            archive && \
+          mkdir -p Payload && \
+          COPYFILE_DISABLE=1 ditto "build/${APP_NAME}.xcarchive/Products/Applications/${APP_NAME}.app" "Payload/${APP_NAME}.app" && \
+          xattr -cr "Payload/${APP_NAME}.app" && \
+          if [ -d "Payload/${APP_NAME}.app/Frameworks" ]; then
+            find "Payload/${APP_NAME}.app/Frameworks" -maxdepth 1 \( -name "*.dylib" -o -name "*.framework" \) -exec codesign -f -s - {} \;
+          fi && \
+          xattr -cr "Payload/${APP_NAME}.app" && \
+          codesign -f -s - --entitlements /tmp/app_entitlements.plist "Payload/${APP_NAME}.app" && \
+          COPYFILE_DISABLE=1 zip -qry "${APP_NAME}.ipa" Payload
+          ls -lh "${APP_NAME}.ipa"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AetherStream-ios-ipa
+          path: ios-client/AetherStream.ipa
+          if-no-files-found: error

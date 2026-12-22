@@ -1,0 +1,66 @@
+name: Build Windows Host (.exe)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - "windows-host/**"
+      - "protocol/**"
+      - ".github/workflows/windows-host.yml"
+  pull_request:
+    paths:
+      - "windows-host/**"
+      - "protocol/**"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    name: Windows x64 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (MSVC 2022, Static Runtime)
+        run: >
+          cmake -S windows-host -B windows-host/build
+          -G "Visual Studio 17 2022" -A x64
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          -DBUILD_TESTING=ON
+
+      - name: Build Release
+        run: cmake --build windows-host/build --config Release --parallel
+
+      - name: Run protocol & crypto unit tests (CTest)
+        run: ctest --test-dir windows-host/build -C Release --output-on-failure
+
+      - name: Smoke test executable (--self-test)
+        shell: pwsh
+        run: |
+          $exe = "windows-host/build/Release/AetherStreamHost.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Self-test failed with code $($proc.ExitCode)" }
+          Write-Host "Self-test passed! Size: $((Get-Item $exe).Length) bytes"
+
+      - name: Package Windows Host release
+        shell: pwsh
+        run: |
+          $out = "windows-host/dist"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "windows-host/build/Release/AetherStreamHost.exe" "$out/"
+          Get-ChildItem "windows-host/build/Release/*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "$out/"
+          Copy-Item "protocol/PROTOCOL.md" "$out/"
+          Compress-Archive -Path "$out/*" -DestinationPath "windows-host/AetherStreamHost-windows-x64.zip" -Force
+          Get-ChildItem "$out" | Format-Table Name, Length
+          Get-Item "windows-host/AetherStreamHost-windows-x64.zip" | Format-Table Name, Length
+
+      - name: Upload Windows Host artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AetherStreamHost-windows-x64
+          path: |
+            windows-host/build/Release/AetherStreamHost.exe
+            windows-host/AetherStreamHost-windows-x64.zip
+          if-no-files-found: error
