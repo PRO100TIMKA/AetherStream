@@ -183,6 +183,7 @@ export function createAetherServer(options = {}) {
   const rooms = new Map();       // roomId -> { roomId, hostCode, relayTokenHex, hostWs, clientWs, hostAddr, clientAddr, lastActivity }
   const tokenToRoom = new Map(); // relayTokenHex -> roomId
   const wsMeta = new WeakMap();  // ws -> { role, hostCode, roomId }
+  const activeWs = new Set();
 
   let stats = {
     startedAt: Date.now(),
@@ -364,6 +365,7 @@ export function createAetherServer(options = {}) {
   }
 
   function handleWsClose(ws) {
+    activeWs.delete(ws);
     const meta = wsMeta.get(ws);
     if (!meta) return;
     if (meta.roomId) {
@@ -426,6 +428,7 @@ export function createAetherServer(options = {}) {
     socket.write(headers.join('\r\n'));
 
     const ws = new SimpleWebSocket(socket, handleWsMessage, handleWsClose);
+    activeWs.add(ws);
     if (head && head.length > 0) {
       ws._onData(head);
     }
@@ -522,10 +525,25 @@ export function createAetherServer(options = {}) {
   async function stop() {
     clearInterval(sweepTimer);
     for (const roomId of [...rooms.keys()]) cleanupRoom(roomId, 'server_shutdown');
-    for (const entry of hosts.values()) entry.ws.close(1001, 'Server shutdown');
+    for (const ws of [...activeWs]) {
+      try {
+        ws.closed = true;
+        ws.socket.destroy();
+      } catch { /* ignore */ }
+    }
+    activeWs.clear();
     hosts.clear();
-    await new Promise((resolve) => udpSocket.close(() => resolve()));
-    await new Promise((resolve) => httpServer.close(() => resolve()));
+    await new Promise((resolve) => {
+      try {
+        udpSocket.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    if (httpServer.listening) {
+      httpServer.closeAllConnections?.();
+      await new Promise((resolve) => httpServer.close(() => resolve()));
+    }
   }
 
   return { start, stop, httpServer, udpSocket };

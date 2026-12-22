@@ -22,12 +22,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake (MSVC 2022, Static Runtime)
-        run: >
-          cmake -S windows-host -B windows-host/build
-          -G "Visual Studio 17 2022" -A x64
-          -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-          -DBUILD_TESTING=ON
+      - name: Configure CMake (MSVC, Static Runtime)
+        shell: pwsh
+        run: |
+          cmake -S windows-host -B windows-host/build -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DBUILD_TESTING=ON"
 
       - name: Build Release
         run: cmake --build windows-host/build --config Release --parallel
