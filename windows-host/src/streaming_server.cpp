@@ -41,10 +41,10 @@ bool StreamingServer::Start(const HostConfig& cfg) {
         input_.HandleInputPayload(data, len);
     };
     cbs.on_keyframe_req = [this]() {
-        // Cooldown gate (750ms) prevents infinite IDR storm when Wi-Fi loses packets!
+        // Cooldown gate (1500ms) prevents IDR storm spikes under heavy 3D load / Wi-Fi jitter
         uint64_t now = GetTickCount64();
         uint64_t prev = last_keyframe_req_ms_.load(std::memory_order_relaxed);
-        if (now - prev >= 750 && last_keyframe_req_ms_.compare_exchange_strong(prev, now)) {
+        if (now - prev >= 1500 && last_keyframe_req_ms_.compare_exchange_strong(prev, now)) {
             need_keyframe_.store(true);
             encoder_.RequestKeyFrame();
         }
@@ -194,17 +194,23 @@ void StreamingServer::ApplyAdaptiveBitrate(const ClientFeedback& fb) {
     uint64_t last = last_abr_adjust_ms_.load();
     uint32_t cur = effective_bitrate_kbps_.load();
     uint32_t target = target_bitrate_kbps_.load();
-    bool congested = (fb.loss_percent > 3.0f) || (base < 5000 && fb.rtt_ms > base + 45);
 
-    if (congested && now - last > 800) {
-        uint32_t next = std::max<uint32_t>(1000, static_cast<uint32_t>(cur * 0.8f));
+    // Prevent ABR from ever collapsing 1080p game quality down to blurry 1-2 Mbps!
+    uint32_t minFloor = (base < 25)
+        ? std::max<uint32_t>(6000u, static_cast<uint32_t>(target * 0.50f))
+        : std::max<uint32_t>(4000u, static_cast<uint32_t>(target * 0.35f));
+
+    bool congested = (fb.loss_percent > 5.0f) || (base < 5000 && fb.rtt_ms > base + 60);
+
+    if (congested && now - last > 1200) {
+        uint32_t next = std::max<uint32_t>(minFloor, static_cast<uint32_t>(cur * 0.85f));
         if (next != cur) {
             effective_bitrate_kbps_.store(next);
             encoder_.SetBitrateKbps(next);
             last_abr_adjust_ms_.store(now);
         }
-    } else if (!congested && fb.loss_percent < 0.2f && cur < target && now - last > 3000) {
-        uint32_t next = std::min<uint32_t>(target, static_cast<uint32_t>(cur * 1.1f) + 250);
+    } else if (!congested && fb.loss_percent < 1.0f && cur < target && now - last > 1000) {
+        uint32_t next = std::min<uint32_t>(target, static_cast<uint32_t>(cur * 1.25f) + 1000u);
         if (next != cur) {
             effective_bitrate_kbps_.store(next);
             encoder_.SetBitrateKbps(next);
