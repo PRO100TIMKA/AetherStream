@@ -71,6 +71,8 @@ private:
     std::atomic<uint8_t> desired_fps_{ 60 };
     std::atomic<uint32_t> baseline_rtt_ms_{ 9999 };
     std::atomic<uint64_t> last_abr_adjust_ms_{ 0 };
+    std::atomic<uint64_t> last_keyframe_req_ms_{ 0 };
+    std::atomic<uint32_t> idr_count_{ 0 };
 
     std::atomic<uint32_t> video_frame_id_{ 1 };
     std::atomic<uint32_t> audio_frame_id_{ 1 };

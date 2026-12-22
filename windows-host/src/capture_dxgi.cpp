@@ -126,6 +126,13 @@ bool DxgiCapturer::InitDuplication() {
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
     if (FAILED(device_.As(&dxgiDevice))) return false;
 
+    // Max GPU scheduling priority + frame latency 1 so heavy 3D games (e.g. CS2) don't starve capture/NVENC
+    Microsoft::WRL::ComPtr<IDXGIDevice1> dxgiDevice1;
+    if (SUCCEEDED(dxgiDevice.As(&dxgiDevice1)) && dxgiDevice1) {
+        dxgiDevice1->SetMaximumFrameLatency(1);
+        dxgiDevice1->SetGPUThreadPriority(7);
+    }
+
     Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
     if (FAILED(dxgiDevice->GetAdapter(&adapter))) return false;
 

@@ -819,6 +819,12 @@ void HostUdpTransport::SendVideoFrame(
         groupLens.reserve(kGroup);
     }
 
+    // Micro-pace large frames so Wi-Fi AP / iPhone UDP ring buffers don't overflow & drop 30%+ of bursts!
+    // Paces every packet when fragCount > 4: ~55us per ~1200B packet ≈ ~175 Mbps burst ceiling (spreads 60-pkt IDR over ~3ms).
+    const bool enablePacing = (fragCount > 4);
+    const auto paceStep = std::chrono::microseconds(relayed ? 90 : (isKeyframe ? 85 : 50));
+    auto nextPaceTime = std::chrono::steady_clock::now();
+
     for (uint16_t i = 0; i < fragCount; ++i) {
         size_t offset = static_cast<size_t>(i) * kMaxFrag;
         size_t chunkLen = std::min(kMaxFrag, len - offset);
@@ -848,6 +854,13 @@ void HostUdpTransport::SendVideoFrame(
             if (written > 0) {
                 SendRawToPeerLocked(tx_wire_buf_.data(), written, relayed,
                                     directAddr, hasDirect, relayAddr, hasRelay, token, hasToken);
+            }
+        }
+
+        if (enablePacing && (i & 1) == 1) {
+            nextPaceTime += paceStep * 2;
+            while (std::chrono::steady_clock::now() < nextPaceTime) {
+                std::this_thread::yield();
             }
         }
 

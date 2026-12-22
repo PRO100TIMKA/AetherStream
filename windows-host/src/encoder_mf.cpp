@@ -263,40 +263,48 @@ bool MediaFoundationEncoder::ConfigureCodecApi() {
     v.ulVal = eAVEncAdaptiveMode_None;
     codec_api_->SetValue(&CODECAPI_AVEncAdaptiveMode, &v);
 
-    // 4. Low-delay rate control + Single-Frame VBV (prevents frame-size bursts)
-    v.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
+    // 4. Strict CBR preferred on hardware encoders for steady Wi-Fi pacing without IDR spikes
+    v.ulVal = eAVEncCommonRateControlMode_CBR;
     if (FAILED(codec_api_->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v))) {
-        v.ulVal = eAVEncCommonRateControlMode_CBR;
+        v.ulVal = eAVEncCommonRateControlMode_LowDelayVBR;
         codec_api_->SetValue(&CODECAPI_AVEncCommonRateControlMode, &v);
     }
 
     uint32_t bps = current_bitrate_kbps_.load() * 1000u;
-    uint32_t singleFrameVbvBytes = std::max<uint32_t>(16384u, bps / std::max<uint32_t>(1u, 8u * fps_));
+    // Allow 2x single-frame VBV headroom so NVENC finishes in 1 fast pass (~2-3ms) without multi-pass stalls
+    uint32_t vbvBytes = std::max<uint32_t>(32768u, (bps / std::max<uint32_t>(1u, 8u * fps_)) * 2u);
 
     v.ulVal = bps;
     codec_api_->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
 
-    v.ulVal = static_cast<ULONG>(bps * 1.05); // Tight peak cap for low-jitter UDP
+    v.ulVal = static_cast<ULONG>(bps * 1.15);
     codec_api_->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
 
-    v.ulVal = singleFrameVbvBytes;
+    v.ulVal = vbvBytes;
     codec_api_->SetValue(&CODECAPI_AVEncCommonBufferSize, &v);
 
-    // 5. Long GOP (we recover via FEC + on-demand IDR) + fastest encoding speed preset (0)
-    v.ulVal = fps_ * 4;
+    // 5. Long GOP (recovery via FEC + throttled IDR) + fastest encoding speed preset (0)
+    v.ulVal = fps_ * 5;
     codec_api_->SetValue(&CODECAPI_AVEncMPVGOPSize, &v);
 
-    v.ulVal = 0; // Ultra-low-latency speed bias (0 = fastest, 100 = slowest highest quality)
+    v.ulVal = 0; // Ultra-low-latency speed bias (0 = fastest)
     codec_api_->SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &v);
 
-    // 6. Enable Gradual Intra Refresh when supported by the hardware encoder
-    v.vt = VT_UI4;
-    v.ulVal = 1;
-    intra_refresh_active_ = SUCCEEDED(codec_api_->SetValue(&CODECAPI_AVEncVideoGradualIntraRefresh, &v));
-    if (!intra_refresh_active_) {
-        v.vt = VT_BOOL;
-        v.boolVal = VARIANT_TRUE;
+    // 6. Skip Gradual Intra Refresh on NVIDIA NVENC MFT (adds per-frame intra work & latency on Turing);
+    // rely on clean P-frames + XOR FEC + cooldown-gated IDR instead.
+    bool isNvidia = (encoder_name_.find("NVIDIA") != std::string::npos) ||
+                    (encoder_name_.find("NVENC") != std::string::npos);
+    if (!isNvidia) {
+        v.vt = VT_UI4;
+        v.ulVal = 1;
         intra_refresh_active_ = SUCCEEDED(codec_api_->SetValue(&CODECAPI_AVEncVideoGradualIntraRefresh, &v));
+        if (!intra_refresh_active_) {
+            v.vt = VT_BOOL;
+            v.boolVal = VARIANT_TRUE;
+            intra_refresh_active_ = SUCCEEDED(codec_api_->SetValue(&CODECAPI_AVEncVideoGradualIntraRefresh, &v));
+        }
+    } else {
+        intra_refresh_active_ = false;
     }
 
     return true;
@@ -340,13 +348,13 @@ void MediaFoundationEncoder::SetBitrateKbps(uint32_t kbps) {
     VARIANT v;
     VariantInit(&v);
     uint32_t bps = kbps * 1000u;
-    uint32_t singleFrameVbvBytes = std::max<uint32_t>(16384u, bps / std::max<uint32_t>(1u, 8u * fps_));
+    uint32_t vbvBytes = std::max<uint32_t>(32768u, (bps / std::max<uint32_t>(1u, 8u * fps_)) * 2u);
     v.vt = VT_UI4;
     v.ulVal = bps;
     codec_api_->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v);
-    v.ulVal = static_cast<ULONG>(bps * 1.05);
+    v.ulVal = static_cast<ULONG>(bps * 1.15);
     codec_api_->SetValue(&CODECAPI_AVEncCommonMaxBitRate, &v);
-    v.ulVal = singleFrameVbvBytes;
+    v.ulVal = vbvBytes;
     codec_api_->SetValue(&CODECAPI_AVEncCommonBufferSize, &v);
 }
 

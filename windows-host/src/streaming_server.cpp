@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 
 namespace aether {
 
@@ -39,8 +41,13 @@ bool StreamingServer::Start(const HostConfig& cfg) {
         input_.HandleInputPayload(data, len);
     };
     cbs.on_keyframe_req = [this]() {
-        need_keyframe_.store(true);
-        encoder_.RequestKeyFrame();
+        // Cooldown gate (750ms) prevents infinite IDR storm when Wi-Fi loses packets!
+        uint64_t now = GetTickCount64();
+        uint64_t prev = last_keyframe_req_ms_.load(std::memory_order_relaxed);
+        if (now - prev >= 750 && last_keyframe_req_ms_.compare_exchange_strong(prev, now)) {
+            need_keyframe_.store(true);
+            encoder_.RequestKeyFrame();
+        }
     };
     cbs.on_bitrate_ctrl = [this](const AetherBitrateCtrlPayload& ctrl) {
         if (ctrl.target_bitrate_kbps >= 1000 && ctrl.target_bitrate_kbps <= 100000) {
@@ -70,6 +77,8 @@ bool StreamingServer::Start(const HostConfig& cfg) {
         }
         if (connected) {
             baseline_rtt_ms_.store(9999);
+            last_keyframe_req_ms_.store(GetTickCount64());
+            idr_count_.store(0);
             need_keyframe_.store(true);
             encoder_.RequestKeyFrame();
             audio_.Start([this](const uint8_t* opus, size_t len, uint32_t tsMs) {
@@ -221,21 +230,42 @@ void StreamingServer::VideoLoop() {
     uint8_t encFps = desired_fps_.load();
     std::vector<EncodedPacket> encoded;
 
+    auto nextFrameDue = std::chrono::steady_clock::now();
+    auto lastLogTime = std::chrono::steady_clock::now();
+    uint32_t framesSentWindow = 0;
+    const auto statsLogPath = std::filesystem::path(GetConfigFilePath()).parent_path() / L"host_stats.log";
+
     while (running_.load()) {
         if (!transport_.IsClientConnected()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            nextFrameDue = std::chrono::steady_clock::now();
             continue;
         }
 
         uint8_t wantFps = std::clamp<uint8_t>(desired_fps_.load(), 15, 120);
-        uint32_t frameIntervalMs = std::max<uint32_t>(1, 1000u / wantFps);
+        auto framePeriod = std::chrono::microseconds(1'000'000 / wantFps);
 
+        // High-resolution frame-rate cap (prevents 180Hz monitor from flooding Wi-Fi above target_fps!)
+        auto now = std::chrono::steady_clock::now();
+        if (now < nextFrameDue) {
+            auto waitMs = std::chrono::duration_cast<std::chrono::milliseconds>(nextFrameDue - now).count();
+            if (waitMs >= 2) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            } else {
+                std::this_thread::yield();
+            }
+            continue;
+        }
+
+        uint32_t frameIntervalMs = std::max<uint32_t>(1, 1000u / wantFps);
         bool allowCached = need_keyframe_.exchange(false);
         CapturedFrame frame;
-        // DXGI AcquireNextFrame already paces frame capture event-driven — no extra post-encode sleep!
         if (!capturer_.CaptureFrame(frameIntervalMs, allowCached, frame)) {
             continue;
         }
+
+        // Advance schedule from actual capture instant (no burst catch-up, no post-encode double-sleep!)
+        nextFrameDue = std::chrono::steady_clock::now() + framePeriod;
 
         uint8_t wantCodec = desired_codec_.load();
         if (!encoderReady || need_reinit_encoder_.exchange(false) ||
@@ -274,12 +304,12 @@ void StreamingServer::VideoLoop() {
                 std::lock_guard<std::mutex> lock(status_mutex_);
                 lossPct = status_.loss_percent;
             }
-            uint32_t rttMs = transport_.LastRttMs();
-            uint8_t baseFecK = (lossPct > 3.0f) ? 2 : ((lossPct < 0.1f && rttMs < 15) ? 8 : 4);
+            // Lighter FEC ratios to avoid Wi-Fi burst overload (K=4 keyframes = 25%, K=8 normal = 12.5%)
+            uint8_t baseFecK = (lossPct > 2.5f) ? 4 : 8;
 
             for (const auto& pkt : encoded) {
-                // Strongest XOR FEC protection (K=2) on keyframes so one lost UDP shard never freezes the stream
-                uint8_t fecK = pkt.is_keyframe ? 2 : baseFecK;
+                uint8_t fecK = pkt.is_keyframe ? 4 : baseFecK;
+                if (pkt.is_keyframe) idr_count_.fetch_add(1, std::memory_order_relaxed);
                 transport_.SendVideoFrame(
                     video_frame_id_.fetch_add(1),
                     static_cast<uint32_t>(pkt.timestamp_ms),
@@ -290,12 +320,34 @@ void StreamingServer::VideoLoop() {
                     fecK,
                     pkt.data.data(),
                     pkt.data.size());
+                ++framesSentWindow;
                 {
                     std::lock_guard<std::mutex> lock(status_mutex_);
                     status_.encode_ms = pkt.encode_us / 1000.0f;
                     status_.fec_group_size = fecK;
                 }
             }
+        }
+
+        auto logNow = std::chrono::steady_clock::now();
+        if (logNow - lastLogTime >= std::chrono::seconds(2)) {
+            auto snap = Snapshot();
+            std::ofstream lf(statsLogPath, std::ios::trunc);
+            if (lf.is_open()) {
+                lf << "encoder=" << snap.encoder_name
+                   << " hw=" << (snap.hardware_encoder ? 1 : 0)
+                   << " res=" << snap.width << "x" << snap.height
+                   << " target_fps=" << snap.target_fps
+                   << " sent_fps=" << (framesSentWindow / 2)
+                   << " enc_ms=" << snap.encode_ms
+                   << " rtt_ms=" << snap.rtt_ms
+                   << " loss_pct=" << snap.loss_percent
+                   << " bitrate_kbps=" << snap.effective_bitrate_kbps
+                   << " fec_k=" << static_cast<int>(snap.fec_group_size)
+                   << " idr_total=" << idr_count_.load() << "\n";
+            }
+            framesSentWindow = 0;
+            lastLogTime = logNow;
         }
     }
 
