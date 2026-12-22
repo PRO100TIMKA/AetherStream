@@ -22,9 +22,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build tools (xcodegen, cmake)
+      - name: Install build tools (fast xcodegen binary + check cmake)
         run: |
-          brew install xcodegen cmake
+          if ! command -v cmake >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install cmake
+          fi
+          cmake --version
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip"
+            unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-bin
+            sudo /tmp/xcodegen-bin/xcodegen/install.sh
+            rm -rf /tmp/xcodegen.zip /tmp/xcodegen-bin
+          fi
+          xcodegen --version
 
       - name: Build static libopus.a for iphoneos (arm64)
         run: |
