@@ -5,7 +5,6 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <strmif.h>
-#include <icodecapi.h>
 #include <wrl/client.h>
 
 #include <atomic>
