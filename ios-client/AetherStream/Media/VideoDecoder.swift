@@ -277,9 +277,10 @@ final class VideoDecoder {
         guard rc == noErr, let desc = newDesc else { return false }
         self.formatDesc = desc
 
-        let decoderSpec: [CFString: Any] = [
-            kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true
-        ]
+        var decoderSpec: [CFString: Any] = [:]
+        if #available(iOS 17.0, *) {
+            decoderSpec[kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder] = true
+        }
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferMetalCompatibilityKey: true
